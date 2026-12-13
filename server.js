@@ -1,100 +1,128 @@
+require('dotenv').config();
 const express = require('express');
 const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
+const { Pool } = require('pg');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const STORAGE_DIR = path.join(__dirname, 'storage');
 
-if (!fs.existsSync(STORAGE_DIR)) fs.mkdirSync(STORAGE_DIR);
+// Otomatis gunakan /tmp/storage saat deploy di Vercel (read-only filesystem)
+const STORAGE_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'storage')
+  : path.join(__dirname, 'storage');
+
+if (!fs.existsSync(STORAGE_DIR)) {
+  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+}
+
+// Koneksi ke PostgreSQL Neon
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/files', express.static(STORAGE_DIR));
 
-// Helper hitung total ukuran semua file di storage
-function getTotalSize(dirPath) {
-  let total = 0;
-  if (!fs.existsSync(dirPath)) return 0;
-  for (const item of fs.readdirSync(dirPath)) {
-    const fullPath = path.join(dirPath, item);
-    const stat = fs.statSync(fullPath);
-    total += stat.isDirectory() ? getTotalSize(fullPath) : stat.size;
-  }
-  return total;
-}
+// 1. Ambil daftar bucket & total pemakaian dari Neon
+app.get('/api/buckets', async (req, res) => {
+  try {
+    const bucketsRes = await pool.query(`
+      SELECT b.name,
+             COUNT(i.id) FILTER (WHERE i.is_directory = FALSE) AS file_count
+      FROM buckets b
+      LEFT JOIN items i ON b.name = i.bucket_name
+      GROUP BY b.name
+      ORDER BY b.name ASC
+    `);
+    const sizeRes = await pool.query(`
+      SELECT COALESCE(SUM(size), 0) AS total_bytes FROM items WHERE is_directory = FALSE
+    `);
 
-// 1. Ambil daftar bucket & total pemakaian
-app.get('/api/buckets', (req, res) => {
-  const buckets = fs.readdirSync(STORAGE_DIR).filter(f =>
-    fs.statSync(path.join(STORAGE_DIR, f)).isDirectory()
-  );
-  const result = buckets.map(name => {
-    const bucketPath = path.join(STORAGE_DIR, name);
-    const countItems = (dir) => {
-      let c = 0;
-      for (const i of fs.readdirSync(dir)) {
-        const p = path.join(dir, i);
-        c += fs.statSync(p).isDirectory() ? countItems(p) : 1;
-      }
-      return c;
-    };
-    return { name, fileCount: countItems(bucketPath) };
-  });
-  res.json({ buckets: result, totalBytes: getTotalSize(STORAGE_DIR) });
+    const buckets = bucketsRes.rows.map(r => ({
+      name: r.name,
+      fileCount: parseInt(r.file_count, 10)
+    }));
+
+    res.json({
+      buckets,
+      totalBytes: parseInt(sizeRes.rows[0].total_bytes, 10)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// 2. Buat bucket baru
-app.post('/api/buckets', (req, res) => {
+// 2. Buat bucket baru di Neon
+app.post('/api/buckets', async (req, res) => {
   const { name } = req.body;
   if (!name) return res.status(400).json({ error: 'Nama bucket wajib diisi' });
   const safeName = name.replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
-  const bucketPath = path.join(STORAGE_DIR, safeName);
-  if (fs.existsSync(bucketPath)) return res.status(400).json({ error: 'Bucket sudah ada' });
-  fs.mkdirSync(bucketPath, { recursive: true });
-  res.json({ success: true, name: safeName });
-});
 
-// 3. Hapus bucket
-app.delete('/api/buckets/:bucket', (req, res) => {
-  const bucketPath = path.join(STORAGE_DIR, req.params.bucket);
-  if (fs.existsSync(bucketPath)) {
-    fs.rmSync(bucketPath, { recursive: true, force: true });
+  try {
+    await pool.query('INSERT INTO buckets (name) VALUES ($1)', [safeName]);
+    fs.mkdirSync(path.join(STORAGE_DIR, safeName), { recursive: true });
+    res.json({ success: true, name: safeName });
+  } catch (err) {
+    res.status(400).json({ error: 'Bucket sudah ada atau gagal dibuat' });
   }
-  res.json({ success: true });
 });
 
-// 4. Ambil isi folder/bucket
-app.get('/api/items', (req, res) => {
+// 3. Hapus bucket dari Neon
+app.delete('/api/buckets/:bucket', async (req, res) => {
+  const { bucket } = req.params;
+  try {
+    await pool.query('DELETE FROM buckets WHERE name = $1', [bucket]);
+    const bucketPath = path.join(STORAGE_DIR, bucket);
+    if (fs.existsSync(bucketPath)) {
+      fs.rmSync(bucketPath, { recursive: true, force: true });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. Ambil isi folder/bucket dari Neon
+app.get('/api/items', async (req, res) => {
   const { bucket, folder = '' } = req.query;
-  const targetDir = path.join(STORAGE_DIR, bucket, folder);
-  if (!fs.existsSync(targetDir)) return res.json({ items: [] });
-
-  const items = fs.readdirSync(targetDir).map(name => {
-    const fullPath = path.join(targetDir, name);
-    const stat = fs.statSync(fullPath);
-    return {
-      name,
-      isDirectory: stat.isDirectory(),
-      size: stat.size,
-      path: folder ? `${folder}/${name}` : name
-    };
-  });
-  res.json({ items });
+  try {
+    const result = await pool.query(
+      `SELECT name, is_directory AS "isDirectory", size, full_path AS path
+       FROM items WHERE bucket_name = $1 AND parent_path = $2
+       ORDER BY is_directory DESC, name ASC`,
+      [bucket, folder]
+    );
+    res.json({ items: result.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// 5. Buat folder baru
-app.post('/api/folders', (req, res) => {
+// 5. Buat folder baru di Neon
+app.post('/api/folders', async (req, res) => {
   const { bucket, folder = '', name } = req.body;
   if (!name) return res.status(400).json({ error: 'Nama folder wajib diisi' });
   const safeName = name.replace(/[^a-zA-Z0-9-_ ]/g, '_');
-  const targetDir = path.join(STORAGE_DIR, bucket, folder, safeName);
-  fs.mkdirSync(targetDir, { recursive: true });
-  res.json({ success: true });
+  const fullPath = folder ? `${folder}/${safeName}` : safeName;
+
+  try {
+    await pool.query(
+      `INSERT INTO items (bucket_name, name, is_directory, parent_path, full_path)
+       VALUES ($1, $2, TRUE, $3, $4)`,
+      [bucket, safeName, folder, fullPath]
+    );
+    fs.mkdirSync(path.join(STORAGE_DIR, bucket, fullPath), { recursive: true });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// 6. Upload file (PDF, DOCX, XLSX, JPG)
+// 6. Upload file & simpan metadata ke Neon
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => {
@@ -107,46 +135,59 @@ const upload = multer({
   })
 });
 
-app.post('/api/upload', upload.array('files'), (req, res) => {
-  res.json({ success: true, count: req.files.length });
-});
-
-// 7. Hapus file atau folder
-app.delete('/api/items', (req, res) => {
-  const { bucket, itemPath } = req.body;
-  const fullPath = path.join(STORAGE_DIR, bucket, itemPath);
-  if (fs.existsSync(fullPath)) {
-    fs.rmSync(fullPath, { recursive: true, force: true });
-  }
-  res.json({ success: true });
-});
-
-// 8. Pencarian file berdasarkan kata kunci
-app.get('/api/search', (req, res) => {
-  const { bucket, q = '' } = req.query;
-  const keyword = q.toLowerCase();
-  const results = [];
-
-  function searchDir(currentDir, relPath = '') {
-    if (!fs.existsSync(currentDir)) return;
-    for (const item of fs.readdirSync(currentDir)) {
-      const fullPath = path.join(currentDir, item);
-      const stat = fs.statSync(fullPath);
-      const itemRelPath = relPath ? `${relPath}/${item}` : item;
-      if (item.toLowerCase().includes(keyword)) {
-        results.push({
-          name: item,
-          isDirectory: stat.isDirectory(),
-          size: stat.size,
-          path: itemRelPath
-        });
-      }
-      if (stat.isDirectory()) searchDir(fullPath, itemRelPath);
+app.post('/api/upload', upload.array('files'), async (req, res) => {
+  const { bucket, folder = '' } = req.body;
+  try {
+    for (const f of req.files) {
+      const fullPath = folder ? `${folder}/${f.originalname}` : f.originalname;
+      await pool.query(
+        `INSERT INTO items (bucket_name, name, is_directory, parent_path, full_path, size, file_url)
+         VALUES ($1, $2, FALSE, $3, $4, $5, $6)`,
+        [bucket, f.originalname, folder, fullPath, f.size, `/files/${bucket}/${fullPath}`]
+      );
     }
+    res.json({ success: true, count: req.files.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-
-  searchDir(path.join(STORAGE_DIR, bucket));
-  res.json({ items: results });
 });
 
-app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
+// 7. Hapus file atau folder dari Neon
+app.delete('/api/items', async (req, res) => {
+  const { bucket, itemPath } = req.body;
+  try {
+    await pool.query(
+      `DELETE FROM items WHERE bucket_name = $1 AND (full_path = $2 OR full_path LIKE $3)`,
+      [bucket, itemPath, `${itemPath}/%`]
+    );
+    const fullDiskPath = path.join(STORAGE_DIR, bucket, itemPath);
+    if (fs.existsSync(fullDiskPath)) {
+      fs.rmSync(fullDiskPath, { recursive: true, force: true });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. Pencarian file via query SQL ILIKE di Neon
+app.get('/api/search', async (req, res) => {
+  const { bucket, q = '' } = req.query;
+  try {
+    const result = await pool.query(
+      `SELECT name, is_directory AS "isDirectory", size, full_path AS path
+       FROM items WHERE bucket_name = $1 AND name ILIKE $2
+       ORDER BY is_directory DESC, name ASC`,
+      [bucket, `%${q}%`]
+    );
+    res.json({ items: result.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = app;
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => console.log(`Server & Neon DB terhubung di http://localhost:${PORT}`));
+}
