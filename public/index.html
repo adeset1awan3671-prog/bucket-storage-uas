@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bucket Storage - Cloud Computing</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <!-- Sidebar Kiri -->
+    <aside class="sidebar">
+      <div>
+        <h2>Bucket Storage</h2>
+        <button id="btnCreateBucket" class="btn-primary full-width">Buat bucket</button>
+        <ul id="bucketList" class="bucket-list"></ul>
+      </div>
+      <div class="sidebar-footer" id="storageStats">Total terpakai: 0 B di 0 bucket</div>
+    </aside>
+
+    <!-- Area Konten Utama -->
+    <main class="main-content">
+      <header class="topbar">
+        <div class="breadcrumb" id="breadcrumb">Pilih bucket</div>
+        <div class="actions">
+          <input type="text" id="searchInput" placeholder="Cari nama..." />
+          <button id="btnNewFolder" class="btn-outline">Folder baru</button>
+          <button id="btnUpload" class="btn-primary">Unggah file</button>
+          <input type="file" id="fileInput" multiple accept=".pdf,.docx,.xlsx,.jpg,.jpeg" hidden />
+          <button id="btnDeleteBucket" class="btn-danger-outline">Hapus bucket</button>
+        </div>
+      </header>
+
+      <!-- Zona Drag & Drop -->
+      <div id="dropZone" class="drop-zone">
+        Seret file ke sini untuk mengunggah ke <strong id="currentPathLabel">-</strong>
+      </div>
+
+      <!-- Daftar Folder & File -->
+      <div id="fileContainer" class="file-container">
+        <div class="empty-state">Folder ini kosong. Unggah file atau buat folder baru.</div>
+      </div>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

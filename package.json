@@ -1,0 +1,13 @@
+{
+  "name": "bucket-storage-app",
+  "version": "1.0.0",
+  "description": "Aplikasi Simulasi Bucket Storage - UAS Cloud Computing",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "multer": "^1.4.5-lts.1"
+  }
+}
