@@ -3,10 +3,12 @@ const express = require('express');
 const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { Pool } = require('pg');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const AUTH_SECRET = process.env.AUTH_SECRET || 'uas-cloud-bucket-storage-secret-2026';
 
 // Otomatis gunakan /tmp/storage saat deploy di Vercel (read-only filesystem)
 const STORAGE_DIR = process.env.VERCEL
@@ -27,8 +29,59 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/files', express.static(STORAGE_DIR));
 
+// Helper Token Stateless (Kompatibel dengan Vercel Serverless)
+function createToken(username) {
+  const payload = Buffer.from(JSON.stringify({ username, exp: Date.now() + 86400000 })).toString('base64');
+  const sig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
+  if (sig !== expectedSig) return null;
+  const data = JSON.parse(Buffer.from(payload, 'base64').toString());
+  if (data.exp < Date.now()) return null;
+  return data;
+}
+
+// Middleware Proteksi API
+function requireAuth(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.replace('Bearer ', '');
+  const user = verifyToken(token);
+  if (!user) return res.status(401).json({ error: 'Sesi habis atau belum login' });
+  req.user = user;
+  next();
+}
+
+// --- ENDPOINT AUTENTIKASI ---
+app.post('/api/login', async (req, res) => {
+  const { username, password } = req.body;
+  try {
+    const result = await pool.query(
+      'SELECT username, role FROM users WHERE username = $1 AND password = $2',
+      [username, password]
+    );
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'Username atau password salah!' });
+    }
+    const user = result.rows[0];
+    const token = createToken(user.username);
+    res.json({ success: true, token, user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/me', requireAuth, (req, res) => {
+  res.json({ authenticated: true, user: req.user });
+});
+
 // 1. Ambil daftar bucket & total pemakaian dari Neon
-app.get('/api/buckets', async (req, res) => {
+app.get('/api/buckets', requireAuth, async (req, res) => {
   try {
     const bucketsRes = await pool.query(`
       SELECT b.name,
@@ -57,7 +110,7 @@ app.get('/api/buckets', async (req, res) => {
 });
 
 // 2. Buat bucket baru di Neon
-app.post('/api/buckets', async (req, res) => {
+app.post('/api/buckets', requireAuth, async (req, res) => {
   const { name } = req.body;
   if (!name) return res.status(400).json({ error: 'Nama bucket wajib diisi' });
   const safeName = name.replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
@@ -72,7 +125,7 @@ app.post('/api/buckets', async (req, res) => {
 });
 
 // 3. Hapus bucket dari Neon
-app.delete('/api/buckets/:bucket', async (req, res) => {
+app.delete('/api/buckets/:bucket', requireAuth, async (req, res) => {
   const { bucket } = req.params;
   try {
     await pool.query('DELETE FROM buckets WHERE name = $1', [bucket]);
@@ -87,7 +140,7 @@ app.delete('/api/buckets/:bucket', async (req, res) => {
 });
 
 // 4. Ambil isi folder/bucket dari Neon
-app.get('/api/items', async (req, res) => {
+app.get('/api/items', requireAuth, async (req, res) => {
   const { bucket, folder = '' } = req.query;
   try {
     const result = await pool.query(
@@ -103,7 +156,7 @@ app.get('/api/items', async (req, res) => {
 });
 
 // 5. Buat folder baru di Neon
-app.post('/api/folders', async (req, res) => {
+app.post('/api/folders', requireAuth, async (req, res) => {
   const { bucket, folder = '', name } = req.body;
   if (!name) return res.status(400).json({ error: 'Nama folder wajib diisi' });
   const safeName = name.replace(/[^a-zA-Z0-9-_ ]/g, '_');
@@ -135,7 +188,7 @@ const upload = multer({
   })
 });
 
-app.post('/api/upload', upload.array('files'), async (req, res) => {
+app.post('/api/upload', requireAuth, upload.array('files'), async (req, res) => {
   const { bucket, folder = '' } = req.body;
   try {
     for (const f of req.files) {
@@ -153,7 +206,7 @@ app.post('/api/upload', upload.array('files'), async (req, res) => {
 });
 
 // 7. Hapus file atau folder dari Neon
-app.delete('/api/items', async (req, res) => {
+app.delete('/api/items', requireAuth, async (req, res) => {
   const { bucket, itemPath } = req.body;
   try {
     await pool.query(
@@ -171,7 +224,7 @@ app.delete('/api/items', async (req, res) => {
 });
 
 // 8. Pencarian file via query SQL ILIKE di Neon
-app.get('/api/search', async (req, res) => {
+app.get('/api/search', requireAuth, async (req, res) => {
   const { bucket, q = '' } = req.query;
   try {
     const result = await pool.query(

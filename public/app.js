@@ -1,3 +1,32 @@
+// Cek Autentikasi Login
+const authToken = localStorage.getItem('bucket_token');
+if (!authToken) {
+  window.location.href = '/login.html';
+}
+
+// Otomatis sisipkan header Authorization ke semua fetch('/api/...')
+const originalFetch = window.fetch;
+window.fetch = async (url, options = {}) => {
+  if (typeof url === 'string' && url.startsWith('/api/')) {
+    options.headers = {
+      ...(options.headers || {}),
+      'Authorization': `Bearer ${authToken}`
+    };
+  }
+  const response = await originalFetch(url, options);
+  if (response.status === 401 && url !== '/api/login') {
+    localStorage.removeItem('bucket_token');
+    window.location.href = '/login.html';
+  }
+  return response;
+};
+
+function logout() {
+  localStorage.removeItem('bucket_token');
+  window.location.href = '/login.html';
+}
+window.logout = logout;
+
 let currentBucket = '';
 let currentFolder = '';
 
@@ -17,6 +46,7 @@ function formatBytes(bytes) {
 async function loadBuckets() {
   const res = await fetch('/api/buckets');
   const data = await res.json();
+  if (!res.ok) return;
   bucketListEl.innerHTML = '';
 
   if (data.buckets.length > 0 && !data.buckets.find(b => b.name === currentBucket)) {
@@ -46,6 +76,7 @@ async function loadItems() {
   updateHeader();
   const res = await fetch(`/api/items?bucket=${currentBucket}&folder=${encodeURIComponent(currentFolder)}`);
   const data = await res.json();
+  if (!res.ok) return;
   renderItems(data.items);
 }
 
@@ -174,6 +205,7 @@ document.getElementById('searchInput').oninput = async (e) => {
   if (!q) return loadItems();
   const res = await fetch(`/api/search?bucket=${currentBucket}&q=${encodeURIComponent(q)}`);
   const data = await res.json();
+  if (!res.ok) return;
   renderItems(data.items);
 };
 
