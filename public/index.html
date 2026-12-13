@@ -28,6 +28,7 @@
           <button id="btnUpload" class="btn-primary">Unggah file</button>
           <input type="file" id="fileInput" multiple accept=".pdf,.docx,.xlsx,.jpg,.jpeg" hidden />
           <button id="btnDeleteBucket" class="btn-danger-outline">Hapus bucket</button>
+          <button id="btnLogout" type="button" class="btn-outline">Logout</button>
         </div>
       </header>
 
@@ -43,5 +44,14 @@
     </main>
   </div>
   <script src="app.js"></script>
+  <script>
+    document.getElementById("btnLogout")?.addEventListener("click", () => {
+      localStorage.removeItem("token");
+      localStorage.removeItem("authToken");
+      sessionStorage.removeItem("token");
+      sessionStorage.removeItem("authToken");
+      window.location.href = "/login.html";
+    });
+  </script>
 </body>
 </html>

@@ -118,11 +118,40 @@ function renderItems(items) {
       </div>
       <div class="item-meta">
         <span>${item.isDirectory ? 'Folder' : formatBytes(item.size)}</span>
+        <button class="btn-edit-item" onclick="editItem('${item.path}', '${item.name.replace(/'/g, "\\'")}', ${Boolean(item.isDirectory)})">Edit</button>
         <button class="btn-del-item" onclick="deleteItem('${item.path}')">Hapus</button>
       </div>
     </div>
   `).join('');
 }
+
+// Edit / Rename File atau Folder
+window.editItem = async (oldPath, currentName, isDirectory) => {
+  const newName = prompt(
+    `Ubah nama ${isDirectory ? 'folder' : 'file'}:`,
+    currentName
+  );
+  if (!newName || newName.trim() === '' || newName.trim() === currentName) return;
+
+  const res = await fetch('/api/items', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      bucket: currentBucket,
+      folder: currentFolder,
+      oldPath,
+      newName: newName.trim(),
+      isDirectory
+    })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    return alert(data.error || 'Gagal mengubah nama item');
+  }
+
+  loadBuckets();
+};
 
 // Buat Bucket
 document.getElementById('btnCreateBucket').onclick = async () => {

@@ -223,6 +223,79 @@ app.delete('/api/items', requireAuth, async (req, res) => {
   }
 });
 
+// 7b. Edit / Rename file atau folder di Neon & storage
+app.patch('/api/items', requireAuth, async (req, res) => {
+  const { bucket, folder = '', oldPath, newName, isDirectory } = req.body;
+  if (!bucket || !oldPath || !newName) {
+    return res.status(400).json({ error: 'Data edit tidak lengkap' });
+  }
+
+  const safeName = isDirectory
+    ? newName.trim().replace(/[^a-zA-Z0-9-_ ]/g, '_')
+    : newName.trim().replace(/[^a-zA-Z0-9-_(). ]/g, '_');
+
+  if (!safeName) {
+    return res.status(400).json({ error: 'Nama baru tidak valid' });
+  }
+
+  const pathParts = oldPath.split('/');
+  pathParts[pathParts.length - 1] = safeName;
+  const newPath = pathParts.join('/');
+  const newParentPath = pathParts.slice(0, -1).join('/');
+
+  try {
+    const oldDiskPath = path.join(STORAGE_DIR, bucket, oldPath);
+    const newDiskPath = path.join(STORAGE_DIR, bucket, newPath);
+
+    if (fs.existsSync(oldDiskPath)) {
+      fs.renameSync(oldDiskPath, newDiskPath);
+    }
+
+    if (isDirectory) {
+      await pool.query(
+        `UPDATE items
+         SET name = $1, full_path = $2
+         WHERE bucket_name = $3 AND full_path = $4`,
+        [safeName, newPath, bucket, oldPath]
+      );
+
+      const childrenRes = await pool.query(
+        `SELECT id, parent_path, full_path, is_directory
+         FROM items
+         WHERE bucket_name = $1 AND full_path LIKE $2`,
+        [bucket, `${oldPath}/%`]
+      );
+
+      for (const child of childrenRes.rows) {
+        const updatedFullPath = newPath + child.full_path.slice(oldPath.length);
+        const updatedParentPath = child.parent_path === oldPath
+          ? newPath
+          : newPath + child.parent_path.slice(oldPath.length);
+        const updatedFileUrl = child.is_directory ? null : `/files/${bucket}/${updatedFullPath}`;
+
+        await pool.query(
+          `UPDATE items
+           SET parent_path = $1, full_path = $2, file_url = $3
+           WHERE id = $4`,
+          [updatedParentPath, updatedFullPath, updatedFileUrl, child.id]
+        );
+      }
+    } else {
+      const newFileUrl = `/files/${bucket}/${newPath}`;
+      await pool.query(
+        `UPDATE items
+         SET name = $1, parent_path = $2, full_path = $3, file_url = $4
+         WHERE bucket_name = $5 AND full_path = $6`,
+        [safeName, newParentPath, newPath, newFileUrl, bucket, oldPath]
+      );
+    }
+
+    res.json({ success: true, newName: safeName, newPath });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 8. Pencarian file via query SQL ILIKE di Neon
 app.get('/api/search', requireAuth, async (req, res) => {
   const { bucket, q = '' } = req.query;
