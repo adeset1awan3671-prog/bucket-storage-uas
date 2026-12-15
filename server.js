@@ -19,13 +19,21 @@ if (!fs.existsSync(STORAGE_DIR)) {
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
 }
 
-// Koneksi ke PostgreSQL Neon
+// Koneksi ke PostgreSQL Neon (dioptimalkan untuk serverless)
+if (!process.env.DATABASE_URL) {
+  console.warn('Peringatan: DATABASE_URL belum diatur di environment.');
+}
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: { rejectUnauthorized: false },
+  max: process.env.VERCEL ? 2 : 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Helper memastikan path target berada di dalam baseDir
@@ -47,7 +55,6 @@ function resolveStorageFile(baseDir, rawRelPath) {
     return { filePath: exactPath };
   }
 
-  // Fallback telusuri per segmen (case-insensitive & '-' / '_')
   const parts = cleanRel.split('/').filter(Boolean);
   let currentDir = baseDir;
 
@@ -148,27 +155,46 @@ app.get(/^\/files\/(.*)/, (req, res) => {
 });
 
 // Helper Token Stateless (Kompatibel dengan Vercel Serverless)
-function createToken(username) {
-  const payload = Buffer.from(JSON.stringify({ username, exp: Date.now() + 86400000 })).toString('base64');
+function createToken(username, role = 'user') {
+  const payload = Buffer.from(
+    JSON.stringify({ username, role, exp: Date.now() + 86400000 })
+  ).toString('base64');
   const sig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
 
 function verifyToken(token) {
-  if (!token) return null;
-  const [payload, sig] = token.split('.');
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
   if (!payload || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('hex');
-  if (sig !== expectedSig) return null;
-  const data = JSON.parse(Buffer.from(payload, 'base64').toString());
-  if (data.exp < Date.now()) return null;
-  return data;
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', AUTH_SECRET)
+      .update(payload)
+      .digest('hex');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+
+    const data = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+    if (!data || !data.username || typeof data.exp !== 'number' || data.exp < Date.now()) {
+      return null;
+    }
+    return data;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Middleware Proteksi API
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.replace('Bearer ', '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
   const user = verifyToken(token);
   if (!user) return res.status(401).json({ error: 'Sesi habis atau belum login' });
   req.user = user;
@@ -177,7 +203,17 @@ function requireAuth(req, res, next) {
 
 // --- ENDPOINT AUTENTIKASI ---
 app.post('/api/login', async (req, res) => {
-  const { username, password } = req.body;
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Username dan password wajib diisi!' });
+  }
+
+  if (!process.env.DATABASE_URL) {
+    return res.status(500).json({ error: 'DATABASE_URL belum dikonfigurasi di server.' });
+  }
+
   try {
     const result = await pool.query(
       'SELECT username, role FROM users WHERE username = $1 AND password = $2',
@@ -187,10 +223,11 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ error: 'Username atau password salah!' });
     }
     const user = result.rows[0];
-    const token = createToken(user.username);
-    res.json({ success: true, token, user });
+    const token = createToken(user.username, user.role);
+    return res.json({ success: true, token, user });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Login DB error:', err);
+    return res.status(500).json({ error: 'Terjadi kesalahan pada database saat login.' });
   }
 });
 
@@ -213,7 +250,7 @@ app.get('/api/buckets', requireAuth, async (req, res) => {
       SELECT COALESCE(SUM(size), 0) AS total_bytes FROM items WHERE is_directory = FALSE
     `);
 
-    const buckets = bucketsRes.rows.map(r => ({
+    const buckets = bucketsRes.rows.map((r) => ({
       name: r.name,
       fileCount: parseInt(r.file_count, 10)
     }));
