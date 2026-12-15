@@ -191,10 +191,28 @@ function verifyToken(token) {
   }
 }
 
+function extractToken(req) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  if (authHeader.trim()) {
+    return authHeader.trim();
+  }
+  if (req.headers['x-access-token']) {
+    return String(req.headers['x-access-token']).trim();
+  }
+  const cookieHeader = req.headers.cookie || '';
+  const match = cookieHeader.match(/(?:^|;\s*)bucket_token=([^;]+)/);
+  if (match) {
+    return decodeURIComponent(match[1]);
+  }
+  return '';
+}
+
 // Middleware Proteksi API
 function requireAuth(req, res, next) {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+  const token = extractToken(req);
   const user = verifyToken(token);
   if (!user) return res.status(401).json({ error: 'Sesi habis atau belum login' });
   req.user = user;
@@ -224,6 +242,12 @@ app.post('/api/login', async (req, res) => {
     }
     const user = result.rows[0];
     const token = createToken(user.username, user.role);
+
+    res.setHeader(
+      'Set-Cookie',
+      `bucket_token=${encodeURIComponent(token)}; Path=/; Max-Age=86400; SameSite=Lax`
+    );
+
     return res.json({ success: true, token, user });
   } catch (err) {
     console.error('Login DB error:', err);

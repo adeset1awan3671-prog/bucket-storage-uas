@@ -232,22 +232,25 @@
         });
 
         const data = await res.json().catch(() => ({}));
-        const token = data.token || data.accessToken || data.data?.token || '';
 
-        if (res.ok && token) {
-          localStorage.setItem('bucket_token', token);
-          localStorage.setItem('token', token);
-          if (data.user || data.data?.user) {
-            localStorage.setItem('bucket_user', JSON.stringify(data.user || data.data.user));
-          }
-          window.location.replace(data.redirectTo || '/');
-        } else if (res.ok) {
-          errorBox.textContent = 'Login berhasil, tetapi token tidak ditemukan pada respons server.';
+        if (!res.ok) {
+          errorBox.textContent = data.error || 'Username atau password salah!';
           errorBox.style.display = 'block';
-        } else {
-          errorBox.textContent = data.error || data.message || 'Username atau password salah!';
-          errorBox.style.display = 'block';
+          return;
         }
+
+        if (!data.token) {
+          errorBox.textContent = 'Login berhasil, tetapi token tidak diterima dari server.';
+          errorBox.style.display = 'block';
+          return;
+        }
+
+        localStorage.setItem('bucket_token', data.token);
+        if (data.user) {
+          localStorage.setItem('bucket_user', JSON.stringify(data.user));
+        }
+
+        window.location.replace('/');
       } catch (err) {
         errorBox.textContent = 'Gagal terhubung ke server.';
         errorBox.style.display = 'block';
