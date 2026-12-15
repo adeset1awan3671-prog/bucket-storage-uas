@@ -27,7 +27,125 @@ const pool = new Pool({
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/files', express.static(STORAGE_DIR));
+
+// Helper memastikan path target berada di dalam baseDir
+function isInsideDir(baseDir, targetPath) {
+  const rootWithSep = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
+  const resolved = path.resolve(targetPath);
+  return resolved === path.resolve(baseDir) || resolved.startsWith(rootWithSep);
+}
+
+// Helper mencari file secara presisi, lalu fallback case-insensitive / separator (- vs _)
+function resolveStorageFile(baseDir, rawRelPath) {
+  const cleanRel = rawRelPath.replace(/^\/+/, '').replace(/\\/g, '/');
+  const exactPath = path.resolve(baseDir, cleanRel);
+
+  if (!isInsideDir(baseDir, exactPath)) {
+    return { forbidden: true };
+  }
+  if (fs.existsSync(exactPath) && fs.statSync(exactPath).isFile()) {
+    return { filePath: exactPath };
+  }
+
+  // Fallback telusuri per segmen (case-insensitive & '-' / '_')
+  const parts = cleanRel.split('/').filter(Boolean);
+  let currentDir = baseDir;
+
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!fs.existsSync(currentDir) || !fs.statSync(currentDir).isDirectory()) {
+      return { filePath: null };
+    }
+
+    const entries = fs.readdirSync(currentDir);
+    const normalizedTarget = seg.toLowerCase().replace(/[-_]/g, '');
+
+    let match = entries.find((e) => e === seg);
+    if (!match) {
+      match = entries.find((e) => e.toLowerCase() === seg.toLowerCase());
+    }
+    if (!match) {
+      match = entries.find(
+        (e) => e.toLowerCase().replace(/[-_]/g, '') === normalizedTarget
+      );
+    }
+
+    if (!match) {
+      return { filePath: null };
+    }
+
+    currentDir = path.join(currentDir, match);
+  }
+
+  const finalResolved = path.resolve(currentDir);
+  if (!isInsideDir(baseDir, finalResolved)) {
+    return { forbidden: true };
+  }
+  if (fs.existsSync(finalResolved) && fs.statSync(finalResolved).isFile()) {
+    return { filePath: finalResolved };
+  }
+
+  return { filePath: null };
+}
+
+// Route eksplisit & stabil untuk akses / pratinjau / unduh file dari STORAGE_DIR
+app.get(/^\/files\/(.*)/, (req, res) => {
+  const urlWithoutQuery = (req.originalUrl || req.url || '').split('?')[0];
+  const encodedRel = urlWithoutQuery.replace(/^\/files\//, '');
+  let decodedRel = encodedRel;
+
+  try {
+    decodedRel = decodeURIComponent(encodedRel);
+  } catch (_) {
+    return res.status(400).json({ error: 'Format URL path tidak valid' });
+  }
+
+  const found = resolveStorageFile(STORAGE_DIR, decodedRel);
+  if (found.forbidden) {
+    return res.status(403).json({ error: 'Akses path tidak diizinkan' });
+  }
+
+  if (!found.filePath) {
+    return res.status(404).json({
+      error: 'File tidak ditemukan di storage',
+      requestedPath: `/files/${decodedRel}`,
+      storageDir: STORAGE_DIR
+    });
+  }
+
+  const filePath = found.filePath;
+  const fileName = path.basename(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+
+  if (ext === '.pdf') {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      req.query.download === '1'
+        ? `attachment; filename="${encodeURIComponent(fileName)}"`
+        : `inline; filename="${encodeURIComponent(fileName)}"`
+    );
+    return res.sendFile(filePath);
+  }
+
+  if (ext === '.xlsx') {
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(fileName)}"`
+    );
+    return res.sendFile(filePath);
+  }
+
+  if (req.query.download === '1') {
+    return res.download(filePath, fileName);
+  }
+
+  return res.sendFile(filePath);
+});
 
 // Helper Token Stateless (Kompatibel dengan Vercel Serverless)
 function createToken(username) {
@@ -130,7 +248,7 @@ app.delete('/api/buckets/:bucket', requireAuth, async (req, res) => {
   try {
     await pool.query('DELETE FROM buckets WHERE name = $1', [bucket]);
     const bucketPath = path.join(STORAGE_DIR, bucket);
-    if (fs.existsSync(bucketPath)) {
+    if (isInsideDir(STORAGE_DIR, bucketPath) && fs.existsSync(bucketPath)) {
       fs.rmSync(bucketPath, { recursive: true, force: true });
     }
     res.json({ success: true });
@@ -214,7 +332,7 @@ app.delete('/api/items', requireAuth, async (req, res) => {
       [bucket, itemPath, `${itemPath}/%`]
     );
     const fullDiskPath = path.join(STORAGE_DIR, bucket, itemPath);
-    if (fs.existsSync(fullDiskPath)) {
+    if (isInsideDir(STORAGE_DIR, fullDiskPath) && fs.existsSync(fullDiskPath)) {
       fs.rmSync(fullDiskPath, { recursive: true, force: true });
     }
     res.json({ success: true });
@@ -247,7 +365,11 @@ app.patch('/api/items', requireAuth, async (req, res) => {
     const oldDiskPath = path.join(STORAGE_DIR, bucket, oldPath);
     const newDiskPath = path.join(STORAGE_DIR, bucket, newPath);
 
-    if (fs.existsSync(oldDiskPath)) {
+    if (
+      isInsideDir(STORAGE_DIR, oldDiskPath) &&
+      isInsideDir(STORAGE_DIR, newDiskPath) &&
+      fs.existsSync(oldDiskPath)
+    ) {
       fs.renameSync(oldDiskPath, newDiskPath);
     }
 
