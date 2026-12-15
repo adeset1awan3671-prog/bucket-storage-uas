@@ -100,6 +100,32 @@
       text-align: center;
       font-size: 12px;
       color: #64748b;
+      line-height: 1.6;
+    }
+    .copy-chip {
+      display: inline-block;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      padding: 1px 7px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .copy-chip:hover {
+      background: #e2e8f0;
+      border-color: #0d7a5f;
+      color: #0d7a5f;
+    }
+    .copy-status {
+      display: block;
+      margin-top: 6px;
+      font-size: 11px;
+      color: #0d7a5f;
+      min-height: 16px;
+      font-weight: 600;
     }
   </style>
 </head>
@@ -138,13 +164,54 @@
       <button type="submit" id="submitBtn">Masuk</button>
     </form>
 
-    <div class="hint">Akun uji coba: <b>admin</b> / <b>admin123</b></div>
+    <div class="hint">
+      Akun uji coba (klik untuk menyalin):<br />
+      <span class="copy-chip" data-copy="admin" title="Klik untuk salin username">admin</span>
+      /
+      <span class="copy-chip" data-copy="admin123" title="Klik untuk salin password">admin123</span>
+      <span id="copyStatus" class="copy-status"></span>
+    </div>
   </div>
 
   <script>
     const loginForm = document.getElementById('loginForm');
     const errorBox = document.getElementById('errorBox');
     const submitBtn = document.getElementById('submitBtn');
+    const copyStatus = document.getElementById('copyStatus');
+    let copyTimer = null;
+
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const tempInput = document.createElement('textarea');
+          tempInput.value = text;
+          tempInput.style.position = 'fixed';
+          tempInput.style.opacity = '0';
+          document.body.appendChild(tempInput);
+          tempInput.focus();
+          tempInput.select();
+          document.execCommand('copy');
+          document.body.removeChild(tempInput);
+        }
+        copyStatus.textContent = `Tersalin: ${text}`;
+      } catch (err) {
+        copyStatus.textContent = 'Gagal menyalin otomatis';
+      }
+
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyStatus.textContent = '';
+      }, 1800);
+    }
+
+    document.querySelectorAll('.copy-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const val = chip.getAttribute('data-copy');
+        if (val) copyText(val);
+      });
+    });
 
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
